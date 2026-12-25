@@ -156,9 +156,60 @@ docker build -f Dockerfile.frppc -t sixfrp/frppc .
 
 > Docker 镜像内不支持二进制原地自升级，请通过更新镜像来升级。
 
-### 4. 作为系统服务运行
+### 4. 一键脚本安装与系统服务（Linux / OpenWrt / macOS / BSD）
 
-`frppc` 内置系统服务支持（`kardianos/service`），可注册为 systemd / launchd / Windows 服务常驻后台。将 `FRPPC_RESTART_COMMAND` 设为对应的服务重启命令（如 `systemctl restart haokun-frppc`），即可让控制台的“远程重启”指令生效。
+仓库提供纯 POSIX `sh` 脚本 [`install-frppc.sh`](./install-frppc.sh)（不依赖 `bash`，兼容 `dash` / `ash` / BusyBox / OpenWrt / Alpine / 各主流 Linux 与 BSD / macOS），支持多平台架构自动检测、SHA256 校验、系统服务注册、命令行管理工具安装以及版本升级检测提示：
+
+- **服务自动适配**：
+  - **`systemd`**：检测到 `systemd` 时优先注册 `root` 的 `/etc/systemd/system/frppc.service`，自动等待**网络就绪**（`network-online.target` 与路由表检查）及**目标磁盘挂载完成**（`RequiresMountsFor=` + 挂载路径与二进制就绪等待）。
+  - **OpenWrt `procd`**：自动生成 `/etc/init.d/frppc`（`#!/bin/sh /etc/rc.common`，`USE_PROCD=1`，`START=99` 在网络与 `fstab` 外挂磁盘挂载后自启，并通过 `/etc/init.d/frppc enable` 注册 `/etc/rc.d/S99frppc` 及 `procd` 崩溃自动拉起）。
+  - **其它 `init.d` / 系统服务**：自动适配 SysVinit `/etc/init.d/frppc`、Alpine OpenRC、macOS `LaunchDaemon`、FreeBSD / OpenBSD `rc.d`。
+- **防重名设计**：
+  - **`frppc`** 始终指向真实的 Go 客户端二进制（软链至 `/usr/local/bin/frppc`，可直接运行 `frppc -i ...`）。
+  - **`frppc-cmd`** 为纯 `sh` 命令行管理工具，内部控制脚本为 `install-frppc.sh`，避免与 `frppc` 二进制或进程匹配发生重名冲突。
+- **非 root 友好与按需提权**：脚本与 `frppc-cmd` 支持普通用户直接运行（如 `version`、`help`、`check-update`、`status` 等无需 root）；当安装系统服务、启停服务或读写受保护配置需要 root 权限时，会自动提示通过 `sudo` / `doas` / `su` 提权（拒绝提权时也可选择仅安装到用户目录 `~/.local/frppc`）。
+- **远程运维联动**：自动在 `.env` 中配置 `FRPPC_RESTART_COMMAND` 与 `FRPPC_UPGRADE_COMMAND`（调用 `frppc-cmd`），直接支持控制台下发的远程重启与脚本升级指令。
+
+**交互式检测安装 / 提示升级（普通用户或 root 均可直接执行）：**
+
+```sh
+curl -fsSL https://cnb.cool/sixkun/sixfrp/-/git/raw/main/install-frppc.sh -o install-frppc.sh
+chmod 700 install-frppc.sh
+sh ./install-frppc.sh
+```
+
+> 未安装时会自动引导配置并在注册系统服务前提示提权至 root；已安装时会自动对比远端最新版本并提示一键升级。
+
+**一行命令非交互安装：**
+
+```sh
+curl -fsSL https://cnb.cool/sixkun/sixfrp/-/git/raw/main/install-frppc.sh | sh -s -- install \
+  -i <客户端ID> -s <密钥> --rpc-url wss://<master域名>/grpc-ws -y
+```
+
+如果 `frppc` 安装在外挂磁盘或隧道依赖特定数据盘挂载（例如 `/mnt/nas`），可通过 `--install-dir` 或 `--wait-mount` 指定需要等待挂载完成的目标磁盘路径：
+
+```sh
+sh ./install-frppc.sh install \
+  -i <客户端ID> -s <密钥> --rpc-url wss://<master域名>/grpc-ws \
+  --wait-mount /mnt/nas -y
+```
+
+**命令行管理工具（`frppc-cmd`）：**
+
+安装完成后可使用全局 `frppc-cmd` 命令管理服务（SysVinit / OpenWrt 环境同样支持 `/etc/init.d/frppc`）：
+
+```sh
+frppc-cmd status         # 查看服务运行状态与当前版本（支持非 root）
+frppc-cmd check-update   # 检查是否存在新版本（支持非 root）
+frppc-cmd start|stop|restart
+frppc-cmd enable|disable # 开启 / 关闭开机自启
+frppc-cmd info           # 查看当前配置摘要（密钥自动脱敏，按需提示提权）
+frppc-cmd config         # 交互式或调用编辑器修改配置并重启服务
+frppc-cmd logs -f        # 查看 / 实时跟踪运行日志（兼容文件日志、journalctl 与 OpenWrt logread）
+frppc-cmd update         # 检查新版本并按需提示提权升级
+frppc-cmd uninstall      # 停止服务并卸载（加 --purge 同时清理配置与日志）
+```
 
 ## 配置
 
@@ -266,6 +317,7 @@ sixfrp/
 │   └── grpc/support/wsgrpc/#   gRPC over WebSocket 传输适配
 ├── utils/                  # 通用工具：frp 配置转换、自升级、系统事件去抖、端口解析等
 ├── scripts/                # Bun/TS 多平台构建与发布脚本
+├── install-frppc.sh        # 纯 POSIX sh 多平台一键安装、服务注册与 CLI 管理脚本
 ├── Dockerfile.frppc        # frppc 客户端镜像
 └── codegen.sh              # protobuf 代码生成
 ```
