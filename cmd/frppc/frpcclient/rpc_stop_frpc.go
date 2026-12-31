@@ -7,10 +7,15 @@ import (
 )
 
 func (s *Service) handleStopFRPCWrapped(req *pb.StopFRPShadowClientRequest) (*pb.StopFRPShadowClientResponse, error) {
-	facades.Log().Infof("stop frpc requested, req=%+v", req)
-
-	s.controller.StopAll()
-	s.controller.DeleteAll()
+	targetClientID := req.GetClientId()
+	facades.Log().Infof("stop frpc requested, origin_client_id=%s target_client_id=%s", s.opts.clientID, targetClientID)
+	if targetClientID == "" || targetClientID == s.opts.clientID {
+		s.controller.StopAll()
+		s.controller.DeleteAll()
+	} else {
+		s.controller.StopByClient(targetClientID)
+		s.controller.DeleteByClient(targetClientID)
+	}
 
 	return &pb.StopFRPShadowClientResponse{
 		Status: &pb.Status{Code: pb.RespCode_RESP_CODE_SUCCESS, Message: "ok"},
